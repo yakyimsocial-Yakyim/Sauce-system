@@ -86,6 +86,27 @@ label.f{display:block;font-size:11.5px;font-weight:700;color:var(--muted);margin
   .no-print{display:none !important;}
 }
 
+/* ============ ORDERS PAGE (split by branch) ============ */
+.branch-tabs{display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid var(--line);overflow-x:auto;-webkit-overflow-scrolling:touch;}
+.branch-tabs .tab-btn{flex:0 0 auto;white-space:nowrap;}
+.tabcount{display:inline-block;margin-left:6px;padding:0 7px;border-radius:99px;font-size:11px;font-weight:700;background:var(--teal-lt);color:var(--teal-dk);}
+.tabcount.warn{background:var(--amber-lt);color:var(--amber);}
+.summary-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px;}
+.sum{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;}
+.sum .l{font-size:11.5px;color:var(--muted);font-weight:600;}
+.sum .v{font-size:20px;font-weight:800;margin-top:2px;}
+.sum .v small{font-size:11px;color:var(--muted);font-weight:500;margin-left:3px;}
+.sum.warn{border-left:4px solid var(--amber);}
+.card.pending{border-left:4px solid var(--amber);}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap;}
+.section-head h2{margin:0;}
+.section-sub{font-size:12px;color:var(--muted);font-weight:500;margin-left:6px;}
+.chip{display:inline-block;background:#f3efe4;border:1px solid var(--line);border-radius:6px;padding:1px 7px;margin:2px 4px 2px 0;font-size:12px;white-space:nowrap;}
+.chip b{font-family:'Consolas','Courier New',monospace;color:var(--teal-dk);}
+td.o-actions{min-width:200px;}
+td.o-actions .btn{margin:2px 3px 2px 0;}
+td.o-no{font-size:15px;font-weight:800;}
+
 /* ============ MOBILE ============ */
 @media (max-width:768px){
   html,body{-webkit-text-size-adjust:100%;}
@@ -115,6 +136,8 @@ label.f{display:block;font-size:11.5px;font-weight:700;color:var(--muted);margin
   .kpi-grid{grid-template-columns:repeat(2,1fr);gap:10px;}
   .kpi{padding:12px;}
   .kpi-value{font-size:20px;}
+  .summary-strip{grid-template-columns:repeat(2,1fr);gap:10px;}
+  .sum .v{font-size:17px;}
 
   .formgrid{grid-template-columns:1fr;}
   .orderline{grid-template-columns:1fr 96px 28px;}
@@ -149,12 +172,16 @@ label.f{display:block;font-size:11.5px;font-weight:700;color:var(--muted);margin
     border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:4px;
   }
   .orders-table td.o-branch::before{content:"";}
+  /* inside a single-branch tab the card title is the order number: show "Order #54" on the left */
+  .orders-table td.o-no.o-branch{justify-content:flex-start;text-align:left;}
+  .orders-table td.o-no.o-branch::before{content:"Order ";color:var(--teal-dk);font-weight:800;font-size:15px;}
   .orders-table td.o-actions{
-    display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;
+    display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;min-width:0;
     border-top:1px solid var(--line);margin-top:6px;padding-top:10px;
   }
   .orders-table td.o-actions::before{display:none;}
-  .orders-table td.o-actions .btn{flex:1 1 auto;}
+  .orders-table td.o-actions .btn{flex:1 1 auto;margin:0;}
+  .orders-table td .chip{margin:2px 0 2px 4px;}
 }
 </style>
 </head>
@@ -228,6 +255,8 @@ async function callBackend(action, extra){
 const state = {
   tab: 'dashboard',
   masterSubTab: 'raw',
+  orderBranchTab: null,      // which branch tab is open on the Orders page (null = first branch)
+  showAllReceived: false,    // Orders page: show full received history instead of the latest 10
   loading: true,
   error: null,
   data: null, // { rawMaterials, sauces, bom, orders, settings }
@@ -239,6 +268,8 @@ const state = {
 
 function setTab(t){ state.tab=t; render(); }
 function setMasterSubTab(t){ state.masterSubTab=t; render(); }
+function setOrderBranchTab(b){ state.orderBranchTab=b; state.showAllReceived=false; render(); }
+function toggleShowAllReceived(){ state.showAllReceived = !state.showAllReceived; render(); }
 function showToast(msg, kind){
   state.toast = {msg, kind: kind||'ok'};
   render();
@@ -364,7 +395,9 @@ function fmt(n,d){ if(n===null||n===undefined||isNaN(n)) return '-'; return Numb
 function todayISO(){ return new Date().toISOString().slice(0,10); }
 function addDays(iso,days){ if(!iso) return ''; const d=new Date(iso); d.setDate(d.getDate()+days); return d.toISOString().slice(0,10); }
 function rmName(code){ const r=state.data.rawMaterials.find(x=>x.code===code); return r?r.name:code; }
+function sauceNameOf(code){ const s=state.data.sauces.find(x=>x.code===code); return s?s.name:code; }
 function isOrderFulfilled(o){ return o.status==='received' || o.status==='delivered'; }
+function shortBranch(b){ return String(b||'').replace(/^Yakyim Thaikitchen\s*/i,'').trim() || String(b||''); }
 
 // ---------------- Computations (mirrors the original app's logic) ----------------
 function computeProductionPlan(){
@@ -429,6 +462,7 @@ function orderRowTotal(order){
     return sum + (s&&s.price? s.price*l.qty : 0);
   },0);
 }
+function orderTotalKg(order){ return order.lines.reduce((sum,l)=>sum+Number(l.qty||0),0); }
 
 // ============================================================
 // RENDER
@@ -529,19 +563,32 @@ function pageDashboard(){
 }
 
 // ============================================================
-// ORDERS — create / edit / delete / status, saved back to the Sheet via Apps Script
+// ORDERS — split by branch; order numbers run continuously across ALL branches
 // ============================================================
-function newDraftOrder(){
+
+// Next order number = (highest number used by any branch) + 1.
+// All branches share ONE running sequence, so branch A's #54 is followed by branch B's #55, etc.
+function nextOrderNo(){
+  let max = 0;
+  state.data.orders.forEach(o=>{
+    const n = parseInt(String(o.orderNo).replace(/\D/g,''), 10);
+    if(!isNaN(n) && n > max) max = n;
+  });
+  return String(max + 1);
+}
+
+function newDraftOrder(presetBranch){
   const d = state.data;
-  const nextNo = String(d.orders.length + 1).padStart(3,'0');
   return {
     editingId: null,
-    branch:'', branchCustom:false, orderNo: nextNo, orderDate: todayISO(), deliveryDate: todayISO(),
+    branch: presetBranch || '', branchCustom:false,
+    orderNo: nextOrderNo(), orderNoManual:false, orderDate: todayISO(), deliveryDate: todayISO(),
     orderedBy:'', orderedByCustom:false, status:'pending',
     lines:[{sauceCode: d.sauces[0].code, qty:1}]
   };
 }
-function openNewOrder(){ state.draftOrder = newDraftOrder(); render(); }
+// When opened from a branch tab, that branch is pre-selected (the number still comes from the shared sequence)
+function openNewOrder(presetBranch){ state.draftOrder = newDraftOrder(presetBranch); render(); }
 function openEditOrder(id){
   const o = state.data.orders.find(x=>x.id===id);
   if(!o) return;
@@ -556,6 +603,8 @@ function openEditOrder(id){
 }
 function cancelDraft(){ state.draftOrder = null; render(); }
 function draftField(field, val){ state.draftOrder[field]=val; }
+// typing in the Order No. box means "use MY number" instead of the auto-assigned one
+function draftOrderNo(val){ state.draftOrder.orderNo=val; state.draftOrder.orderNoManual=true; }
 function onStatusSelect(val){ state.draftOrder.status = val; render(); }
 function onBranchSelect(val){
   if(val==='__custom__'){ state.draftOrder.branchCustom=true; state.draftOrder.branch=''; }
@@ -589,14 +638,19 @@ async function submitOrder(){
   if(lines.length===0){ showToast('Please add at least one sauce item (kg)','bad'); return; }
   const payload = {
     id: dr.editingId, branch: dr.branch.trim(), orderNo: dr.orderNo, orderDate: dr.orderDate,
-    deliveryDate: dr.deliveryDate, orderedBy: dr.orderedBy.trim(), status: dr.status || 'pending', lines
+    deliveryDate: dr.deliveryDate, orderedBy: dr.orderedBy.trim(), status: dr.status || 'pending', lines,
+    // new order + number left untouched -> let the backend assign the next free number
+    autoNumber: !dr.editingId && !dr.orderNoManual
   };
   state.saving = true; render();
   try{
-    if(dr.editingId) await callBackend('updateOrder', {order: payload});
-    else await callBackend('addOrder', {order: payload});
+    let result;
+    if(dr.editingId) result = await callBackend('updateOrder', {order: payload});
+    else result = await callBackend('addOrder', {order: payload});
     state.draftOrder = null;
-    showToast(dr.editingId? 'Order updated' : 'Order saved');
+    state.orderBranchTab = payload.branch;   // jump to the branch the order was saved under
+    const savedNo = (result && result.orderNo) ? result.orderNo : payload.orderNo;
+    showToast(dr.editingId? `Order #${payload.orderNo} updated` : `Order #${savedNo} saved`);
     await loadAll();
   }catch(e){
     showToast(e.message, 'bad');
@@ -648,10 +702,11 @@ function orderForm(){
   const dr = state.draftOrder;
   const sauces = state.data.sauces;
   return `<div class="card no-print">
-    <h2>${dr.editingId? '✏️ Edit Order' : '➕ New Order'}</h2>
+    <h2>${dr.editingId? '✏️ Edit Order #'+dr.orderNo : '➕ New Order #'+dr.orderNo}</h2>
     <div class="formgrid">
       ${branchFieldHTML(dr)}
-      <div><label class="f">Order No.</label><input type="text" value="${dr.orderNo}" oninput="draftField('orderNo', this.value)"></div>
+      <div><label class="f">Order No. (shared across all branches)</label><input type="text" value="${dr.orderNo}" oninput="draftOrderNo(this.value)">
+        ${dr.editingId? '' : `<div style="font-size:11px;color:var(--muted);margin-top:3px;">Final number is assigned when you save, so two branches never get the same one.</div>`}</div>
       <div><label class="f">Order Date</label><input type="date" value="${dr.orderDate}" oninput="draftField('orderDate', this.value)"></div>
       <div><label class="f">Requested Delivery Date</label><input type="date" value="${dr.deliveryDate}" oninput="draftField('deliveryDate', this.value)"></div>
       ${staffFieldHTML(dr)}
@@ -682,60 +737,134 @@ function orderForm(){
   </div>`;
 }
 
-function pageOrders(){
-  const d = state.data;
-  const backendReady = APPS_SCRIPT_URL && APPS_SCRIPT_URL.indexOf("PASTE_YOUR") !== 0;
-  const sortedOrders = orderedOrdersLatestFirst();
-  return `
-    <div class="pagehead">
-      <div><h1>Branch Orders</h1><div class="sub">All branch orders combined (unit: kg) — newest first</div></div>
-      ${backendReady && !state.draftOrder? `<button class="btn btn-primary" onclick="openNewOrder()">➕ New Order</button>`:''}
-    </div>
-    ${!backendReady? `<div class="banner">Read-only mode: no Apps Script backend connected yet, so new/edited orders can't be saved from here. Edit the <b>Orders</b>/<b>OrderLines</b> tabs directly in Google Sheets instead, or see README.md → "Apps Script Setup" to enable saving from this page.</div>`:''}
-    ${state.draftOrder ? orderForm() : ''}
-    <div class="card">
-      <h2>Order History (${d.orders.length})</h2>
-      ${d.orders.length===0? `<div class="empty"><div class="big">🧾</div>No orders yet</div>` : `
-      <div class="tablewrap orders-wrap"><table class="orders-table">
-        <thead><tr><th>Branch</th><th>Order No.</th><th>Order Date</th><th>Delivery Date</th><th>Ordered By</th><th>Items (kg)</th><th class="num">Amount</th><th>Status</th><th class="no-print">Actions</th></tr></thead>
-        <tbody>${sortedOrders.map(o=>`
-          <tr>
-            <td class="o-branch" data-label="Branch">${o.branch}</td>
-            <td class="code" data-label="Order No.">${o.orderNo}</td>
-            <td data-label="Order Date">${o.orderDate}</td>
-            <td data-label="Delivery">${o.deliveryDate}</td>
-            <td data-label="Ordered By">${o.orderedBy||'-'}</td>
-            <td data-label="Items (kg)">${o.lines.map(l=>`${l.sauceCode} ×${fmt(l.qty,1)} kg`).join(', ')}</td>
-            <td class="num" data-label="Amount (RM)">${fmt(orderRowTotal(o))}</td>
-            <td data-label="Status">${isOrderFulfilled(o)? `<span class="badge ok">Received</span>`:`<span class="badge warn">Pending</span>`}</td>
-            <td class="no-print o-actions">
-              ${backendReady? `
-                <button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">✏️ Edit</button>
-                ${isOrderFulfilled(o)
-                  ? `<button class="btn btn-ghost btn-sm" onclick="markOrderPending('${o.id}')">↩️ Reopen</button>`
-                  : `<button class="btn btn-ghost btn-sm" onclick="markOrderReceived('${o.id}')">✅ Received</button>`}
-                <button class="btn btn-danger btn-sm" onclick="deleteOrder('${o.id}')">🗑️</button>` : ''}
-              <button class="btn btn-ghost btn-sm" onclick="printOrderSlip('${o.id}')">🖨️ Order Slip</button>
-              <button class="btn btn-ghost btn-sm" onclick="printDeliveryNote('${o.id}')">🖨️ Delivery Note</button>
-            </td>
-          </tr>`).join('')}</tbody>
-      </table></div>`}
-    </div>
-  `;
-}
-
-// Latest-first ordering for the Order History table.
+// Latest-first ordering (used for the Received history).
 // Primary key: Order Date (desc). Secondary key: row position in the sheet (desc),
-// so same-day orders show the most recently added one on top, and orders with a
-// blank/unparseable date fall back to sheet position instead of being pushed to the end.
+// so same-day orders show the most recently added one on top.
 function orderedOrdersLatestFirst(){
   const orders = state.data.orders;
   return orders.map((o, idx)=>({o, idx})).sort((a,b)=>{
     const da = a.o.orderDate || '';
     const db = b.o.orderDate || '';
-    if(da !== db) return db.localeCompare(da); // later date first
-    return b.idx - a.idx; // later row (added more recently) first
+    if(da !== db) return db.localeCompare(da);
+    return b.idx - a.idx;
   }).map(x=>x.o);
+}
+// Pending orders: the ones needed soonest come first (by requested delivery date), then newest.
+function pendingSorted(list){
+  return list.map((o, idx)=>({o, idx})).sort((a,b)=>{
+    const da = a.o.deliveryDate || '9999';
+    const db = b.o.deliveryDate || '9999';
+    if(da !== db) return da.localeCompare(db);
+    return b.idx - a.idx;
+  }).map(x=>x.o);
+}
+
+function itemChips(o){
+  return o.lines.map(l=>`<span class="chip" title="${sauceNameOf(l.sauceCode).replace(/"/g,'&quot;')}"><b>${l.sauceCode}</b> ×${fmt(l.qty,1)}</span>`).join('');
+}
+
+function orderRowsHTML(list, showBranch, backendReady){
+  return list.map(o=>`
+    <tr>
+      ${showBranch
+        ? `<td class="o-branch" data-label="Branch">${shortBranch(o.branch)}</td>
+           <td class="code o-no" data-label="Order No.">#${o.orderNo}</td>`
+        : `<td class="code o-no o-branch" data-label="Order No.">#${o.orderNo}</td>`}
+      <td data-label="Order Date">${o.orderDate}</td>
+      <td data-label="Delivery">${o.deliveryDate}</td>
+      <td data-label="Ordered By">${o.orderedBy||'-'}</td>
+      <td data-label="Items (kg)">${itemChips(o)}<div style="font-size:11px;color:var(--muted);">${fmt(orderTotalKg(o),1)} kg total</div></td>
+      <td class="num" data-label="Amount (RM)">${fmt(orderRowTotal(o))}</td>
+      <td data-label="Status">${isOrderFulfilled(o)? `<span class="badge ok">Received</span>`:`<span class="badge warn">Pending</span>`}</td>
+      <td class="no-print o-actions">
+        ${backendReady? `
+          <button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">✏️ Edit</button>
+          ${isOrderFulfilled(o)
+            ? `<button class="btn btn-ghost btn-sm" onclick="markOrderPending('${o.id}')">↩️ Reopen</button>`
+            : `<button class="btn btn-primary btn-sm" onclick="markOrderReceived('${o.id}')">✅ Received</button>`}` : ''}
+        <button class="btn btn-ghost btn-sm" onclick="printOrderSlip('${o.id}')">🖨️ Slip</button>
+        <button class="btn btn-ghost btn-sm" onclick="printDeliveryNote('${o.id}')">🖨️ Delivery</button>
+        ${backendReady? `<button class="btn btn-danger btn-sm" onclick="deleteOrder('${o.id}')" title="Delete">🗑️</button>` : ''}
+      </td>
+    </tr>`).join('');
+}
+
+function orderTableHTML(list, showBranch, backendReady){
+  return `<div class="tablewrap orders-wrap" style="max-height:none;"><table class="orders-table">
+    <thead><tr>
+      ${showBranch? '<th>Branch</th>' : ''}
+      <th>Order No.</th><th>Order Date</th><th>Delivery Date</th><th>Ordered By</th><th>Items (kg)</th><th class="num">Amount</th><th>Status</th><th class="no-print">Actions</th>
+    </tr></thead>
+    <tbody>${orderRowsHTML(list, showBranch, backendReady)}</tbody>
+  </table></div>`;
+}
+
+function pageOrders(){
+  const d = state.data;
+  const backendReady = APPS_SCRIPT_URL && APPS_SCRIPT_URL.indexOf("PASTE_YOUR") !== 0;
+  const branches = knownBranches();
+
+  // Which tab is open: a specific branch, or 'all'. Default = first branch.
+  let tab = state.orderBranchTab;
+  if(tab !== 'all' && !branches.includes(tab)) tab = branches[0] || 'all';
+  const isAll = tab === 'all';
+
+  const everything = orderedOrdersLatestFirst();
+  const view = isAll ? everything : everything.filter(o=>o.branch===tab);
+  const pending = pendingSorted(view.filter(o=>!isOrderFulfilled(o)));
+  const received = view.filter(isOrderFulfilled);
+  const receivedShown = state.showAllReceived ? received : received.slice(0,10);
+
+  const pendingKg = pending.reduce((s,o)=>s+orderTotalKg(o),0);
+  const pendingAmt = pending.reduce((s,o)=>s+orderRowTotal(o),0);
+  const lastOrder = view[0];
+  const pendingCountFor = b => d.orders.filter(o=>o.branch===b && !isOrderFulfilled(o)).length;
+  const totalPending = d.orders.filter(o=>!isOrderFulfilled(o)).length;
+
+  return `
+    <div class="pagehead">
+      <div><h1>Branch Orders</h1><div class="sub">Order numbers run in one sequence across all branches — next is <b>#${nextOrderNo()}</b></div></div>
+      ${backendReady && !state.draftOrder? `<button class="btn btn-primary" onclick="openNewOrder(${isAll? "''" : "'"+tab.replace(/'/g,"\\'")+"'"})">➕ New Order${isAll? '' : ' — '+shortBranch(tab)}</button>`:''}
+    </div>
+    ${!backendReady? `<div class="banner">Read-only mode: no Apps Script backend connected yet, so new/edited orders can't be saved from here. Edit the <b>Orders</b>/<b>OrderLines</b> tabs directly in Google Sheets instead, or see README.md → "Apps Script Setup" to enable saving from this page.</div>`:''}
+    ${state.draftOrder ? orderForm() : ''}
+
+    <div class="branch-tabs no-print">
+      ${branches.map(b=>{ const pc = pendingCountFor(b); return `
+        <button class="tab-btn ${tab===b?'active':''}" onclick="setOrderBranchTab('${b.replace(/'/g,"\\'")}')">
+          🏪 ${shortBranch(b)}${pc? `<span class="tabcount warn" title="Pending orders">${pc}</span>` : ''}
+        </button>`; }).join('')}
+      <button class="tab-btn ${isAll?'active':''}" onclick="setOrderBranchTab('all')">
+        📋 All branches${totalPending? `<span class="tabcount warn" title="Pending orders">${totalPending}</span>` : ''}
+      </button>
+    </div>
+
+    <div class="summary-strip">
+      <div class="sum ${pending.length? 'warn':''}"><div class="l">Pending orders</div><div class="v">${pending.length}</div></div>
+      <div class="sum"><div class="l">Pending quantity</div><div class="v">${fmt(pendingKg,1)}<small>kg</small></div></div>
+      <div class="sum"><div class="l">Pending value</div><div class="v">${fmt(pendingAmt,0)}<small>RM</small></div></div>
+      <div class="sum"><div class="l">Latest order</div><div class="v">${lastOrder? '#'+lastOrder.orderNo : '-'}<small>${lastOrder? lastOrder.orderDate : ''}</small></div></div>
+    </div>
+
+    <div class="card pending">
+      <div class="section-head">
+        <h2>⏳ Pending${isAll? '' : ' — '+shortBranch(tab)} <span class="section-sub">(${pending.length}) · soonest delivery first</span></h2>
+      </div>
+      ${pending.length===0
+        ? `<div class="empty" style="padding:18px;"><div class="big">✅</div>No pending orders${isAll? '' : ' for '+shortBranch(tab)}</div>`
+        : orderTableHTML(pending, isAll, backendReady)}
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>✅ Received history${isAll? '' : ' — '+shortBranch(tab)} <span class="section-sub">(${received.length}) · newest first</span></h2>
+        ${received.length>10? `<button class="btn btn-ghost btn-sm no-print" onclick="toggleShowAllReceived()">${state.showAllReceived? 'Show latest 10 only' : 'Show all '+received.length}</button>`:''}
+      </div>
+      ${received.length===0
+        ? `<div class="empty" style="padding:18px;">No received orders yet</div>`
+        : orderTableHTML(receivedShown, isAll, backendReady)}
+    </div>
+  `;
 }
 
 // ============================================================
