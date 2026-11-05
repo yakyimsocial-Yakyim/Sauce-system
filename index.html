@@ -72,7 +72,7 @@ tbody tr:hover{background:#faf5ea;}
 
 .orderline{display:grid;grid-template-columns:2fr 100px 32px;gap:8px;margin-bottom:8px;align-items:center;}
 .iconbtn{background:none;border:none;cursor:pointer;font-size:16px;color:var(--red);width:28px;}
-input[type=text],input[type=number],input[type=date],select{
+input[type=text],input[type=password],input[type=number],input[type=date],select{
   font-family:inherit;font-size:13px;padding:7px 9px;border:1px solid #cfc8b4;border-radius:7px;background:#fff;color:var(--ink);width:100%;
 }
 input:focus,select:focus{outline:2px solid var(--teal);outline-offset:1px;}
@@ -141,7 +141,7 @@ td.o-no{font-size:15px;font-weight:800;}
 
   .formgrid{grid-template-columns:1fr;}
   .orderline{grid-template-columns:1fr 96px 28px;}
-  input[type=text],input[type=number],input[type=date],select{font-size:16px;}
+  input[type=text],input[type=password],input[type=number],input[type=date],select{font-size:16px;}
   .btn{padding:10px 14px;}
   .btn-sm{padding:7px 10px;}
 
@@ -255,6 +255,8 @@ async function callBackend(action, extra){
 const state = {
   tab: 'dashboard',
   masterSubTab: 'raw',
+  masterUnlocked: false,     // Master Data access-code gate
+  masterCodeError: false,
   orderBranchTab: null,      // which branch tab is open on the Orders page (null = first branch)
   showAllReceived: false,    // Orders page: show full received history instead of the latest 10
   loading: true,
@@ -268,6 +270,43 @@ const state = {
 
 function setTab(t){ state.tab=t; render(); }
 function setMasterSubTab(t){ state.masterSubTab=t; render(); }
+
+// ---------- Master Data access code ----------
+// Stored as a SHA-256 hash, so the plain code does not appear in this file.
+// NOTE: this is a front-end gate only. The Google Sheet itself is still readable by anyone who has its link.
+const MASTER_CODE_HASH = "11a998b11f063a31df07edbe8ba345e0d318c3d400f3db263a70b7b81123d9c4";
+
+async function sha256Hex(text){
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function isMasterUnlocked(){
+  try{ return sessionStorage.getItem('masterUnlocked') === '1'; }
+  catch(e){ return !!state.masterUnlocked; }
+}
+async function unlockMaster(){
+  const input = document.getElementById('masterCode');
+  const code = input ? input.value.trim() : '';
+  try{
+    if(await sha256Hex(code) === MASTER_CODE_HASH){
+      try{ sessionStorage.setItem('masterUnlocked','1'); }catch(e){}
+      state.masterUnlocked = true;
+      state.masterCodeError = false;
+    } else {
+      state.masterCodeError = true;
+    }
+  }catch(e){
+    state.masterCodeError = true;
+  }
+  render();
+}
+function lockMaster(){
+  try{ sessionStorage.removeItem('masterUnlocked'); }catch(e){}
+  state.masterUnlocked = false;
+  state.masterCodeError = false;
+  render();
+}
+
 function setOrderBranchTab(b){ state.orderBranchTab=b; state.showAllReceived=false; render(); }
 function toggleShowAllReceived(){ state.showAllReceived = !state.showAllReceived; render(); }
 function showToast(msg, kind){
@@ -1090,9 +1129,24 @@ function pageMasterBOM(){
   }).join('');
 }
 function pageMaster(){
+  // Access-code gate: nothing from Master Data is rendered until the correct code is entered
+  if(!isMasterUnlocked()){
+    return `
+      <div class="pagehead"><div><h1>Master Data</h1><div class="sub">Access code required</div></div></div>
+      <div class="card" style="max-width:380px;">
+        <h2>🔒 Enter access code</h2>
+        <input id="masterCode" type="password" placeholder="Access code" autocomplete="off"
+               onkeydown="if(event.key==='Enter') unlockMaster()">
+        ${state.masterCodeError ? `<div style="color:var(--red);font-size:12.5px;margin-top:8px;">Incorrect code. Please try again.</div>` : ''}
+        <div style="margin-top:12px;"><button class="btn btn-primary" onclick="unlockMaster()">Unlock</button></div>
+      </div>`;
+  }
   const sub = state.masterSubTab;
   return `
-    <div class="pagehead"><div><h1>Master Data</h1><div class="sub">Raw materials, finished sauces, and recipes — read live from Google Sheets</div></div></div>
+    <div class="pagehead">
+      <div><h1>Master Data</h1><div class="sub">Raw materials, finished sauces, and recipes — read live from Google Sheets</div></div>
+      <button class="btn btn-ghost btn-sm" onclick="lockMaster()">🔒 Lock</button>
+    </div>
     <div class="banner"><span class="badge ok">New file</span> = cost/price/recipe comes from the SKU Costing &amp; Pricing workbook (primary source). <span class="badge warn">Legacy</span> = that item isn't in the new file yet, so it still uses the original BOM-based recipe as a fallback.</div>
     <div class="tabs">
       <button class="tab-btn ${sub==='raw'?'active':''}" onclick="setMasterSubTab('raw')">🧂 Raw Materials</button>
