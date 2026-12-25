@@ -1068,7 +1068,7 @@ function pageMasterRaw(){
   return `<div class="tablewrap" style="max-height:560px;"><table>
     <thead><tr><th>Code</th><th>Material Name</th><th>Category</th><th>Unit</th><th class="num">Lead Time</th><th>Supplier</th><th class="num">Cost/Unit</th><th class="num">Stock</th><th class="num">Safety Stock</th></tr></thead>
     <tbody>${rows.map(r=>`<tr style="${r.flagged?'background:#fff8ef;':''}">
-      <td class="code">${r.code}</td><td>${r.name}${r.flagged?` <span class="pill-flag">Price mismatch</span>`:''}</td>
+      <td class="code">${r.code}</td><td>${r.name}${r.flagged?` <span class="pill-flag">ตรวจราคา</span>`:''} <button class="btn btn-ghost btn-sm" onclick="openRmForm('${r.code}')">✏️ แก้ราคา</button></td>
       <td>${r.category}</td><td>${r.unit}</td><td class="num">${r.leadTime}</td><td>${r.supplier||'-'}</td>
       <td class="num">${fmt(r.cost,5)}</td><td class="num">${fmt(r.stock,1)}</td><td class="num">${fmt(r.safetyStock,1)}</td>
     </tr>`).join('')}</tbody>
@@ -1160,14 +1160,21 @@ function removeRecipeLine(i){ state.sauceDraft.lines.splice(i,1); render(); }
 
 function recipeCostText(){
   const d = state.sauceDraft;
-  const total = d.lines.reduce((sum,l)=>{
+  const matCost = list => list.reduce((sum,l)=>{
     const rm = state.data.rawMaterials.find(r=>r.code===l.rmCode);
     return sum + (rm ? rm.cost*Number(l.qty||0) : 0);
   },0);
-  const perKg = Number(d.batchSizeKg)>0 ? total/Number(d.batchSizeKg) : 0;
+  const batch = Number(d.batchSizeKg);
+  if(!(batch>0)) return '';
+  const s = state.data.sauces.find(x=>x.code===d.code);
+  let perKg = matCost(d.lines)/batch;
+  // sauces from the costing file keep labor/overhead: apply only the change in materials
+  if(!d.isNew && s && s.costSource==='new_costing_file'){
+    const old = state.data.bom.filter(x=>x.sauceCode===s.code).map(x=>({rmCode:x.rmCode, qty:x.qtyPerBatch}));
+    perKg = (s.cogsPerUnit*s.batchSizeKg + matCost(d.lines) - matCost(old))/batch;
+  }
   const price = Number(d.price);
-  return `ต้นทุนวัตถุดิบต่อ batch: RM ${fmt(total)} | ต่อ kg: RM ${fmt(perKg)}` +
-    (price>0 ? ` | กำไรต่อ kg: RM ${fmt(price-perKg)}` : '');
+  return `ต้นทุนต่อ kg: RM ${fmt(perKg)}` + (price>0 ? ` | กำไรต่อ kg: RM ${fmt(price-perKg)}` : '');
 }
 function sauceInput(field, value){
   state.sauceDraft[field] = value;
@@ -1234,6 +1241,53 @@ async function saveSauce(){
   state.saving = false; render();
 }
 
+function openRmForm(code){
+  const r = state.data.rawMaterials.find(x=>x.code===code);
+  state.rmDraft = {code:r.code, name:r.name, unit:r.unit, cost:r.cost, supplier:r.supplier, leadTime:r.leadTime, stock:r.stock, safetyStock:r.safetyStock, pin:''};
+  render();
+  window.scrollTo(0,0);
+}
+function closeRmForm(){ state.rmDraft=null; render(); }
+function rmInput(key, value){
+  state.rmDraft[key] = value;
+  if(key==='cost') document.getElementById('rmPerKg').textContent = rmPerKgText();
+}
+function rmPerKgText(){
+  const d = state.rmDraft;
+  return d.unit==='g' ? `= RM ${fmt(Number(d.cost)*1000)} ต่อ kg` : `ราคาต่อ 1 ${d.unit}`;
+}
+function rmFormHTML(){
+  const d = state.rmDraft;
+  const field = (key,label,type) => `<div><label class="f">${label}</label>
+    <input type="${type}" step="any" value="${esc(d[key])}" oninput="rmInput('${key}',this.value)" autocomplete="off"></div>`;
+  return `<div class="card">
+    <h2>✏️ ${esc(d.code)} — ${esc(d.name)}</h2>
+    <div class="formgrid">
+      ${field('cost','ราคาต่อ 1 '+esc(d.unit)+' (RM)','number')}
+      ${field('supplier','ผู้ขาย','text')}
+      ${field('leadTime','Lead time (วัน)','number')}
+      ${field('stock','สต็อก ('+esc(d.unit)+')','number')}
+      ${field('safetyStock','Safety stock ('+esc(d.unit)+')','number')}
+      ${field('pin','รหัสยืนยันการบันทึก','password')}
+    </div>
+    <p id="rmPerKg" style="font-weight:700;">${rmPerKgText()}</p>
+    <button class="btn btn-primary" onclick="saveRm()" ${state.saving?'disabled':''}>${state.saving?'กำลังบันทึก…':'บันทึกราคา'}</button>
+    <button class="btn btn-ghost" onclick="closeRmForm()">ยกเลิก</button>
+  </div>`;
+}
+async function saveRm(){
+  const d = state.rmDraft;
+  if(String(d.cost).trim()==='' || !(Number(d.cost)>=0)) return showToast('กรุณาใส่ราคา','bad');
+  state.saving = true; render();
+  try{
+    await callBackend('saveRawMaterial', {pin:d.pin, material:{...d, pin:undefined}});
+    state.rmDraft = null;
+    await loadAll();
+    showToast('บันทึกราคาแล้ว');
+  }catch(e){ showToast(esc(e.message),'bad'); }
+  state.saving = false; render();
+}
+
 function pageMaster(){
   // Access-code gate: nothing from Master Data is rendered until the correct code is entered
   if(!isMasterUnlocked()){
@@ -1248,8 +1302,9 @@ function pageMaster(){
       </div>`;
   }
   if(state.sauceDraft) return sauceFormHTML();
+  if(state.rmDraft) return rmFormHTML();
   const sub = state.masterSubTab;
-  const editable = state.data.sauces.filter(s=>s.costSource!=='new_costing_file');
+  const editable = state.data.sauces;
   return `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
       <button class="btn btn-primary" onclick="openSauceForm()">➕ เพิ่มซอสใหม่</button>
