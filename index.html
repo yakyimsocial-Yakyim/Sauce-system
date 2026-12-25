@@ -697,7 +697,15 @@ async function submitOrder(){
   state.saving = false; render();
 }
 
-async function markOrderReceived(id){
+function markOrderReceived(id){
+  const o = state.data.orders.find(x=>x.id===id);
+  if(!o) return;
+  askConfirm(
+    `ยืนยันว่าได้รับ Order #${esc(o.orderNo)} (${esc(o.branch)}) แล้ว?<br>รวม ${fmt(orderTotalKg(o),1)} kg`,
+    ()=>receiveOrder(id)
+  );
+}
+async function receiveOrder(id){
   try{ await callBackend('setOrderStatus', {orderId:id, status:'received'}); showToast('Marked as received'); await loadAll(); }
   catch(e){ showToast(e.message,'bad'); render(); }
 }
@@ -1128,6 +1136,104 @@ function pageMasterBOM(){
     </div>`;
   }).join('');
 }
+// ---------- 2) Sauce + recipe editor ----------
+function esc(v){
+  return String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function openSauceForm(code){
+  const s = code ? state.data.sauces.find(x=>x.code===code) : null;
+  state.sauceDraft = s ? {
+    isNew:false, code:s.code, name:s.name, category:s.category, batchSizeKg:s.batchSizeKg,
+    price:s.price??'', stock:s.stock, safetyStock:s.safetyStock, pin:'',
+    lines: state.data.bom.filter(b=>b.sauceCode===s.code).map(b=>({rmCode:b.rmCode, qty:b.qtyPerBatch}))
+  } : {
+    isNew:true, code:'', name:'', category:'', batchSizeKg:1, price:'', stock:0, safetyStock:0, pin:'',
+    lines:[{rmCode:'', qty:''}]
+  };
+  render();
+  window.scrollTo(0,0);
+}
+function closeSauceForm(){ state.sauceDraft=null; render(); }
+function addRecipeLine(){ state.sauceDraft.lines.push({rmCode:'',qty:''}); render(); }
+function removeRecipeLine(i){ state.sauceDraft.lines.splice(i,1); render(); }
+
+function recipeCostText(){
+  const d = state.sauceDraft;
+  const total = d.lines.reduce((sum,l)=>{
+    const rm = state.data.rawMaterials.find(r=>r.code===l.rmCode);
+    return sum + (rm ? rm.cost*Number(l.qty||0) : 0);
+  },0);
+  const perKg = Number(d.batchSizeKg)>0 ? total/Number(d.batchSizeKg) : 0;
+  const price = Number(d.price);
+  return `ต้นทุนวัตถุดิบต่อ batch: RM ${fmt(total)} | ต่อ kg: RM ${fmt(perKg)}` +
+    (price>0 ? ` | กำไรต่อ kg: RM ${fmt(price-perKg)}` : '');
+}
+function sauceInput(field, value){
+  state.sauceDraft[field] = value;
+  document.getElementById('recipeCost').textContent = recipeCostText();
+}
+function recipeInput(i, field, value){
+  state.sauceDraft.lines[i][field] = value;
+  if(field==='rmCode') render();   // refresh the unit label
+  else document.getElementById('recipeCost').textContent = recipeCostText();
+}
+
+function sauceFormHTML(){
+  const d = state.sauceDraft;
+  const rms = state.data.rawMaterials;
+  const field = (key,label,type,extra='') => `<div><label class="f">${label}</label>
+    <input type="${type}" value="${esc(d[key])}" oninput="sauceInput('${key}',this.value)" ${extra}></div>`;
+  return `<div class="card">
+    <h2>${d.isNew? '➕ เพิ่มซอสใหม่' : '✏️ แก้ไข '+esc(d.code)}</h2>
+    <div class="formgrid">
+      ${field('code','รหัสซอส (เช่น SC30)','text', d.isNew?'':'readonly')}
+      ${field('name','ชื่อซอส','text')}
+      ${field('category','หมวดหมู่','text')}
+      ${field('batchSizeKg','ขนาด 1 batch (kg)','number','min="0" step="any"')}
+      ${field('price','ราคาขาย RM/kg','number','min="0" step="any"')}
+      ${field('stock','สต็อกปัจจุบัน (kg)','number','step="any"')}
+      ${field('safetyStock','Safety stock (kg)','number','step="any"')}
+    </div>
+    <label class="f">สูตรต่อ 1 batch</label>
+    ${d.lines.map((l,i)=>{
+      const rm = rms.find(r=>r.code===l.rmCode);
+      return `<div class="orderline">
+        <select onchange="recipeInput(${i},'rmCode',this.value)">
+          <option value="">-- เลือกวัตถุดิบ --</option>
+          ${rms.map(r=>`<option value="${esc(r.code)}" ${r.code===l.rmCode?'selected':''}>${esc(r.code)} — ${esc(r.name)}</option>`).join('')}
+        </select>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <input type="number" min="0" step="any" value="${esc(l.qty)}" oninput="recipeInput(${i},'qty',this.value)">
+          <span>${rm? esc(rm.unit) : ''}</span>
+        </div>
+        <button class="iconbtn" onclick="removeRecipeLine(${i})">✕</button>
+      </div>`;
+    }).join('')}
+    <button class="btn btn-ghost btn-sm" onclick="addRecipeLine()">+ เพิ่มวัตถุดิบ</button>
+    <p id="recipeCost" style="font-weight:700;">${recipeCostText()}</p>
+    <div class="formgrid">${field('pin','รหัสยืนยันการบันทึก','password','autocomplete="off"')}</div>
+    <button class="btn btn-primary" onclick="saveSauce()" ${state.saving?'disabled':''}>${state.saving?'กำลังบันทึก…':'บันทึกซอส'}</button>
+    <button class="btn btn-ghost" onclick="closeSauceForm()">ยกเลิก</button>
+  </div>`;
+}
+
+async function saveSauce(){
+  const d = state.sauceDraft;
+  const lines = d.lines.filter(l=>l.rmCode && Number(l.qty)>0);
+  if(!d.code.trim() || !d.name.trim()) return showToast('กรุณาใส่รหัสและชื่อซอส','bad');
+  if(!(Number(d.batchSizeKg)>0)) return showToast('ขนาด batch ต้องมากกว่า 0','bad');
+  if(!lines.length) return showToast('กรุณาใส่วัตถุดิบอย่างน้อย 1 รายการ','bad');
+  state.saving = true; render();
+  try{
+    await callBackend('saveSauce', {isNew:d.isNew, pin:d.pin, sauce:{...d, pin:undefined, lines}});
+    state.sauceDraft = null;
+    await loadAll();
+    showToast('บันทึกซอสแล้ว');
+  }catch(e){ showToast(esc(e.message),'bad'); }
+  state.saving = false; render();
+}
+
 function pageMaster(){
   // Access-code gate: nothing from Master Data is rendered until the correct code is entered
   if(!isMasterUnlocked()){
@@ -1141,8 +1247,17 @@ function pageMaster(){
         <div style="margin-top:12px;"><button class="btn btn-primary" onclick="unlockMaster()">Unlock</button></div>
       </div>`;
   }
+  if(state.sauceDraft) return sauceFormHTML();
   const sub = state.masterSubTab;
+  const editable = state.data.sauces.filter(s=>s.costSource!=='new_costing_file');
   return `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      <button class="btn btn-primary" onclick="openSauceForm()">➕ เพิ่มซอสใหม่</button>
+      <select style="width:auto;" onchange="if(this.value) openSauceForm(this.value)">
+        <option value="">✏️ แก้สูตรซอส…</option>
+        ${editable.map(s=>`<option value="${esc(s.code)}">${esc(s.code)} — ${esc(s.name)}</option>`).join('')}
+      </select>
+    </div>
     <div class="pagehead">
       <div><h1>Master Data</h1><div class="sub">Raw materials, finished sauces, and recipes — read live from Google Sheets</div></div>
       <button class="btn btn-ghost btn-sm" onclick="lockMaster()">🔒 Lock</button>
