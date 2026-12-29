@@ -390,7 +390,8 @@ async function loadAll(){
     lineRows.forEach(r=>{
       const oid = String(r.orderId||'').trim();
       if(!linesByOrder[oid]) linesByOrder[oid] = [];
-      linesByOrder[oid].push({ sauceCode: String(r.sauceCode||'').trim(), qty: Number(r.qty)||0 });
+      linesByOrder[oid].push({ sauceCode: String(r.sauceCode||'').trim(), qty: Number(r.qty)||0,
+        price: (r.price===null||r.price===undefined||r.price==='') ? null : Number(r.price) });
     });
     const orders = orderRows.map(r => ({
       id: String(r.id||'').trim(), branch: r.branch||'', orderNo: r.orderNo||'',
@@ -431,7 +432,7 @@ function fmtDateCell(v){
 
 // ---------------- Helpers ----------------
 function fmt(n,d){ if(n===null||n===undefined||isNaN(n)) return '-'; return Number(n).toLocaleString('en-US',{minimumFractionDigits:d===undefined?2:d,maximumFractionDigits:d===undefined?2:d}); }
-function todayISO(){ return new Date().toISOString().slice(0,10); }
+function todayISO(){ const d=new Date(); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
 function addDays(iso,days){ if(!iso) return ''; const d=new Date(iso); d.setDate(d.getDate()+days); return d.toISOString().slice(0,10); }
 function rmName(code){ const r=state.data.rawMaterials.find(x=>x.code===code); return r?r.name:code; }
 function sauceNameOf(code){ const s=state.data.sauces.find(x=>x.code===code); return s?s.name:code; }
@@ -495,11 +496,39 @@ function kpis(){
     totalBuyValue: mrp.reduce((s,r)=>s+r.value,0),
   };
 }
-function orderRowTotal(order){
-  return order.lines.reduce((sum,l)=>{
-    const s = state.data.sauces.find(x=>x.code===l.sauceCode);
-    return sum + (s&&s.price? s.price*l.qty : 0);
-  },0);
+// price saved with the order line; older lines without one use the current price
+function linePrice(l){
+  if(l.price!==null && l.price!==undefined) return l.price;
+  const s = state.data.sauces.find(x=>x.code===l.sauceCode);
+  return s && s.price ? s.price : 0;
+}
+function orderRowTotal(order){ return order.lines.reduce((sum,l)=>sum+linePrice(l)*l.qty,0); }
+function orderYear(o){ return String(o.orderDate||'').slice(0,4); }
+function selectedYear(){ return state.orderYear || todayISO().slice(0,4); }
+function setOrderYear(y){ state.orderYear=y; state.showAllReceived=false; render(); }
+function yearSelectHTML(){
+  const years = [...new Set([todayISO().slice(0,4), ...state.data.orders.map(orderYear)])].filter(Boolean).sort().reverse();
+  return `<select style="width:auto;" onchange="setOrderYear(this.value)">
+    ${years.map(y=>`<option value="${y}" ${y===selectedYear()?'selected':''}>ปี ${y}</option>`).join('')}
+    <option value="all" ${selectedYear()==='all'?'selected':''}>ทุกปี</option>
+  </select>`;
+}
+function yearSummaryHTML(list){
+  const sum = {};
+  list.forEach(o=>o.lines.forEach(l=>{
+    const t = sum[l.sauceCode] || (sum[l.sauceCode] = {kg:0, rm:0});
+    t.kg += l.qty; t.rm += linePrice(l)*l.qty;
+  }));
+  const codes = Object.keys(sum).sort();
+  const label = selectedYear()==='all' ? 'ทุกปี' : 'ปี '+selectedYear();
+  const totalKg = codes.reduce((s,c)=>s+sum[c].kg,0), totalRm = codes.reduce((s,c)=>s+sum[c].rm,0);
+  return `<div class="card">
+    <h2>📊 ยอดสั่งซอส ${label} <span class="section-sub">(รวมรายการที่รอรับ)</span></h2>
+    ${codes.length===0? `<div class="empty" style="padding:14px;">ยังไม่มีออเดอร์</div>` : `
+    <div class="tablewrap" style="max-height:320px;"><table><thead><tr><th>Code</th><th>Sauce Name</th><th class="num">kg</th><th class="num">RM</th></tr></thead>
+    <tbody>${codes.map(c=>`<tr><td class="code">${c}</td><td>${sauceNameOf(c)}</td><td class="num">${fmt(sum[c].kg,1)}</td><td class="num">${fmt(sum[c].rm)}</td></tr>`).join('')}
+    <tr style="font-weight:700;"><td colspan="2">รวม</td><td class="num">${fmt(totalKg,1)}</td><td class="num">${fmt(totalRm)}</td></tr></tbody></table></div>`}
+  </div>`;
 }
 function orderTotalKg(order){ return order.lines.reduce((sum,l)=>sum+Number(l.qty||0),0); }
 
@@ -859,7 +888,8 @@ function pageOrders(){
   const everything = orderedOrdersLatestFirst();
   const view = isAll ? everything : everything.filter(o=>o.branch===tab);
   const pending = pendingSorted(view.filter(o=>!isOrderFulfilled(o)));
-  const received = view.filter(isOrderFulfilled);
+  const inYear = view.filter(o=>selectedYear()==='all' || orderYear(o)===selectedYear());
+  const received = inYear.filter(isOrderFulfilled);
   const receivedShown = state.showAllReceived ? received : received.slice(0,10);
 
   const pendingKg = pending.reduce((s,o)=>s+orderTotalKg(o),0);
@@ -886,6 +916,8 @@ function pageOrders(){
       </button>
     </div>
 
+    <div class="no-print" style="margin-bottom:12px;">${yearSelectHTML()}</div>
+
     <div class="summary-strip">
       <div class="sum ${pending.length? 'warn':''}"><div class="l">Pending orders</div><div class="v">${pending.length}</div></div>
       <div class="sum"><div class="l">Pending quantity</div><div class="v">${fmt(pendingKg,1)}<small>kg</small></div></div>
@@ -911,6 +943,8 @@ function pageOrders(){
         ? `<div class="empty" style="padding:18px;">No received orders yet</div>`
         : orderTableHTML(receivedShown, isAll, backendReady)}
     </div>
+
+    ${yearSummaryHTML(inYear)}
   `;
 }
 
@@ -931,7 +965,7 @@ function printOrderSlip(orderId){
   if(!o) return;
   const lineRows = o.lines.map(l=>{
     const s = state.data.sauces.find(x=>x.code===l.sauceCode);
-    const price = s&&s.price? s.price : 0;
+    const price = linePrice(l);
     return {code:l.sauceCode, name:s?s.name:l.sauceCode, qty:l.qty, price, amount:price*l.qty};
   });
   const total = lineRows.reduce((s,l)=>s+l.amount,0);
@@ -1081,7 +1115,7 @@ function pageMasterSauce(){
     <tbody>${rows.map(s=>`<tr style="${s.profit!==null&&s.profit<0?'background:#fdecec;':''}">
       <td class="code">${s.code}</td><td>${s.name}${!s.hasRecipe?` <span class="pill-flag">No recipe</span>`:''}</td>
       <td>${s.costSource==='new_costing_file'?`<span class="badge ok">New file</span>`:`<span class="badge warn">Legacy</span>`}</td>
-      <td class="num">${fmt(s.batchSizeKg,3)} ${s.unitType==='set'?'set':'kg'}</td><td class="num">${fmt(s.price)}</td>
+      <td class="num">${fmt(s.batchSizeKg,3)} ${s.unitType==='set'?'set':'kg'}</td><td class="num" style="white-space:nowrap;">${fmt(s.price)} <button class="btn btn-ghost btn-sm" onclick="openPriceForm('${s.code}')" title="แก้ราคาขาย">✏️</button></td>
       <td class="num">${fmt(s.stock,1)}</td><td class="num">${fmt(s.safetyStock,1)}</td>
       <td class="num">${fmt(s.costPerKg)}</td><td class="num">${s.costPct!==null?(s.costPct*100).toFixed(0)+'%':'-'}</td>
       <td class="num" style="font-weight:700; color:${s.profit!==null&&s.profit<0?'var(--red)':'inherit'};">${s.profit!==null?fmt(s.profit):'-'}</td>
@@ -1288,6 +1322,47 @@ async function saveRm(){
   state.saving = false; render();
 }
 
+function openPriceForm(code){
+  const s = computeSauceCost().find(x=>x.code===code);
+  state.priceDraft = {code, name:s.name, cost:s.costPerKg, price:s.price??'', pin:''};
+  render();
+  window.scrollTo(0,0);
+}
+function closePriceForm(){ state.priceDraft=null; render(); }
+function priceInfoText(){
+  const d = state.priceDraft, p = Number(d.price);
+  return `ต้นทุน RM ${fmt(d.cost)}` + (p>0 ? ` | กำไร RM ${fmt(p-d.cost)} | Cost ${(d.cost/p*100).toFixed(0)}%` : '');
+}
+function priceInput(key, value){
+  state.priceDraft[key] = value;
+  document.getElementById('priceInfo').textContent = priceInfoText();
+}
+function priceFormHTML(){
+  const d = state.priceDraft;
+  return `<div class="card" style="max-width:520px;">
+    <h2>✏️ ราคาขาย ${esc(d.code)} — ${esc(d.name)}</h2>
+    <div class="formgrid">
+      <div><label class="f">ราคาขายใหม่ (RM)</label><input type="number" min="0" step="any" value="${esc(d.price)}" oninput="priceInput('price',this.value)"></div>
+      <div><label class="f">รหัสยืนยันการบันทึก</label><input type="password" value="${esc(d.pin)}" oninput="priceInput('pin',this.value)" autocomplete="off"></div>
+    </div>
+    <p id="priceInfo" style="font-weight:700;">${priceInfoText()}</p>
+    <button class="btn btn-primary" onclick="savePrice()" ${state.saving?'disabled':''}>${state.saving?'กำลังบันทึก…':'บันทึกราคา'}</button>
+    <button class="btn btn-ghost" onclick="closePriceForm()">ยกเลิก</button>
+  </div>`;
+}
+async function savePrice(){
+  const d = state.priceDraft;
+  if(!(Number(d.price)>0)) return showToast('กรุณาใส่ราคาขาย','bad');
+  state.saving = true; render();
+  try{
+    await callBackend('saveSaucePrice', {pin:d.pin, code:d.code, price:Number(d.price)});
+    state.priceDraft = null;
+    await loadAll();
+    showToast('บันทึกราคาขายแล้ว');
+  }catch(e){ showToast(esc(e.message),'bad'); }
+  state.saving = false; render();
+}
+
 function pageMaster(){
   // Access-code gate: nothing from Master Data is rendered until the correct code is entered
   if(!isMasterUnlocked()){
@@ -1303,6 +1378,7 @@ function pageMaster(){
   }
   if(state.sauceDraft) return sauceFormHTML();
   if(state.rmDraft) return rmFormHTML();
+  if(state.priceDraft) return priceFormHTML();
   const sub = state.masterSubTab;
   const editable = state.data.sauces;
   return `
